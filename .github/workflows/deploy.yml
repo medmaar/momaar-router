@@ -1,0 +1,57 @@
+name: Deploy momaar Router Worker
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Deploy worker
+        run: |
+          RESULT=$(curl -s -X PUT \
+            "https://api.cloudflare.com/client/v4/accounts/${{ secrets.ACCOUNT_ID }}/workers/scripts/momaar-router" \
+            -H "Authorization: Bearer ${{ secrets.CF_TOKEN }}" \
+            -F 'metadata={"main_module":"worker.js","compatibility_date":"2024-01-01"};type=application/json' \
+            -F "worker.js=@worker.js;type=application/javascript+module")
+          echo "$RESULT" | python3 -c "
+          import sys,json; d=json.load(sys.stdin)
+          print('✅ Deployed' if d.get('success') else '❌ '+str(d.get('errors')))"
+
+      - name: Enable workers.dev subdomain
+        run: |
+          curl -s -X POST \
+            "https://api.cloudflare.com/client/v4/accounts/${{ secrets.ACCOUNT_ID }}/workers/scripts/momaar-router/subdomain" \
+            -H "Authorization: Bearer ${{ secrets.CF_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{"enabled":true}' | python3 -c "import sys,json; print('Subdomain:', json.load(sys.stdin).get('success'))"
+
+      - name: Add momaar.com route to worker
+        run: |
+          # Get zone ID for momaar.com
+          ZONE=$(curl -s "https://api.cloudflare.com/client/v4/zones?name=momaar.com" \
+            -H "Authorization: Bearer ${{ secrets.CF_TOKEN }}" \
+            | python3 -c "import sys,json; z=json.load(sys.stdin).get('result',[]); print(z[0]['id'] if z else '')")
+          echo "Zone: $ZONE"
+          
+          if [ -z "$ZONE" ]; then echo "Zone not found"; exit 0; fi
+
+          # Add Worker route for momaar.com/*
+          curl -s -X POST \
+            "https://api.cloudflare.com/client/v4/zones/$ZONE/workers/routes" \
+            -H "Authorization: Bearer ${{ secrets.CF_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{"pattern":"momaar.com/*","script":"momaar-router"}' \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); print('Route momaar.com/*:', '✅' if d.get('success') else d.get('errors'))"
+
+          # Add www.momaar.com route too
+          curl -s -X POST \
+            "https://api.cloudflare.com/client/v4/zones/$ZONE/workers/routes" \
+            -H "Authorization: Bearer ${{ secrets.CF_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{"pattern":"www.momaar.com/*","script":"momaar-router"}' \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); print('Route www.momaar.com/*:', '✅' if d.get('success') else d.get('errors'))"
